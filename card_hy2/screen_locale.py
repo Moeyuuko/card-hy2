@@ -8,6 +8,8 @@ from config import atomic_write
 LANGUAGES = (("en", "English"), ("zh-CN", "简体中文"))
 
 ZH = {
+    "Cancel": "取消", "Connection cancelled": "连接已取消",
+    "Connection is slow; still connecting": "连接较慢，仍在尝试",
     "Nodes": "节点", "Mode": "模式", "Start": "启动", "Stop": "停止",
     "Core": "核心", "More": "更多", "Language": "语言", "Restore network": "恢复网络",
     "No saved nodes": "没有已保存的节点",
@@ -49,7 +51,7 @@ ZH = {
     "Selected": "已选", "Selected  {value}": "已选  {value}",
     "Running  {value}": "正在运行  {value}", "Boot  {value}": "开机启动  {value}",
     "Core {value}": "核心 {value}", "  Running {value}": "  运行版本 {value}",
-    "Missing": "未下载", "Bundled": "预置", "None": "无", "Recovery active": "网络已恢复，代理关闭",
+    "Missing": "未下载", "Bundled": "预置", "None": "无", "Recovery active": "恢复模式",
     "ACTIVE": "运行中", "INACTIVE": "已停止", "FAILED": "启动失败",
     "ACTIVATING": "启动中", "DEACTIVATING": "停止中", "RELOADING": "重载中", "UNKNOWN": "未知",
     "enabled": "已开启", "disabled": "已关闭", "masked": "已屏蔽", "static": "静态",
@@ -67,6 +69,7 @@ ZH = {
     "Stops the proxy and clears applied settings.": "停止代理并清除已应用的配置。",
     "Saved nodes and the core stay on this device.": "保留已保存的节点和核心。",
     "Host networking restored": "本机网络已恢复",
+    "TUN disconnected; system DNS lookup failed": "TUN 已断开，系统域名解析失败",
     "Restoring network": "正在恢复网络",
     "LAN sharing": "局域网共享", "LAN sharing: {value}": "局域网共享  {value}",
     "SOCKS only": "仅 SOCKS", "On": "开", "Off": "关",

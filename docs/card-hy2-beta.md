@@ -1,13 +1,13 @@
-# Card HY2 0.0.3
+# Card HY2 0.0.4
 
-面向 CardputerZero arm64。应用与 Debian 包版本均为 `0.0.3`。安装包包含 Hysteria 2.14.0 Linux arm64 官方核心，HOME 使用自制的 100×100 灰底橙字图标，商店使用同款 256×256 PNG。 [Hysteria 核心发布页](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.0)
+面向 CardputerZero arm64。应用与 Debian 包版本均为 `0.0.4`。安装包包含 Hysteria 2.14.0 Linux arm64 官方核心，HOME 使用自制的 100×100 灰底橙字图标，商店使用同款 256×256 PNG。 [Hysteria 核心发布页](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.0)
 
 ## 安装
 
-在开发机运行 `python3 packaging/build_deb.py`。构建依据 `packaging/hysteria-core.json` 下载并核对固定版本，校验过的缓存可用于离线重建。把生成的 `dist/card-hy2_0.0.3_arm64.deb` 复制到设备，在包所在目录安装或升级。
+在开发机运行 `python3 packaging/build_deb.py`。构建依据 `packaging/hysteria-core.json` 下载并核对固定版本，校验过的缓存可用于离线重建。把生成的 `dist/card-hy2_0.0.4_arm64.deb` 复制到设备，在包所在目录安装或升级。
 
 ```sh
-sudo apt install ./card-hy2_0.0.3_arm64.deb
+sudo apt install ./card-hy2_0.0.4_arm64.deb
 ```
 
 官方固件的设备管理员账号可直接打开 App。安装过程为系统已有的 `sudo` 组配置 Card HY2 专用目录的访问权限。界面和命令行通过本地 Unix socket 控制代理与更新服务，服务根据 Linux 提供的对端身份核查管理员权限。安装无需添加用户组成员或重启，首次安装后代理默认关闭。旧版本已手动加入 `card-hy2` 组的账号仍可使用。核心服务沿用专用非 root 账号。
@@ -24,7 +24,8 @@ sudo apt install ./card-hy2_0.0.3_arm64.deb
 - 首次连接可直接使用预置核心，无需访问 GitHub。连接后可用 `7 Core` 检查更新；SOCKS 正在运行时，更新通过本机 SOCKS 访问 GitHub。应用核对发布的 SHA-256、架构和版本，更新无法启动时尝试回退。
 - `8 More / 更多` 打开二级菜单。按 `4` 向上、`5` 向下，在「语言」「局域网共享」「开机启动」「恢复网络」间移动高亮。按 `6` 确认当前项。「语言」同样用 `4`、`5` 移动，按 `6` 确认。选择保存在当前用户的 `~/.config/card-hy2/screen-language`（或 `$XDG_CONFIG_HOME` 下），下次打开继续使用。
 - 「局域网共享」默认关闭。SOCKS 模式下开启后监听 `0.0.0.0:1080`，其他设备使用 CardputerZero 的局域网 IP 和端口 `1080`。该监听无需认证，设备可达此端口的网络都能连接。
-- 「恢复网络」经确认后停止代理、关闭局域网共享并清除已应用的代理配置。节点文件和核心会保留。恢复状态跨重启保持，重新选节点并启动才解除。
+- 启动超过 22 秒时显示「连接较慢，仍在尝试」，可在主页按 `6` 取消。TUN 核心启动失败或意外退出后，后台会自动清理隧道并检查系统 DNS，保留节点、模式和绕过设置。
+- 「恢复网络」经确认后停止代理、关闭局域网共享并清除已应用的代理配置。后台会检查并移除本应用残留的 TUN 接口和可识别的策略路由，再通过系统解析器查询 `example.com.`。解析失败时会单独提示，可再次执行恢复。节点文件和核心会保留。恢复状态跨重启保持，重新选节点并启动才解除。
 - 主界面长按 `ESC` 约一秒退出。其他页面短按 `ESC` 返回或取消。已运行的代理继续工作。 确认弹窗按 `6` 确认。
 
 ZeroDesk 的 **Shell** 或 SSH 中运行 `card-hy2` 可打开原有终端菜单。终端表单支持服务器地址、认证、TLS SNI 和混淆，其他 Hysteria 配置通过 YAML 编辑。用 `journalctl -b -t card-hy2-screen` 查看图形入口日志。

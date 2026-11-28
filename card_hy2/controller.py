@@ -2,17 +2,17 @@
 
 import argparse
 from getpass import getpass
-import socket
 import subprocess
 import sys
-from time import monotonic, sleep
+from time import sleep
 
 from config import (
-    APPLIED, AUTOSTART, MODES, RECOVERY, RUNTIME, TUN, ConfigError, SETTINGS, atomic_write,
+    APPLIED, AUTOSTART, MODES, RECOVERY, RUNTIME, ConfigError, SETTINGS, atomic_write,
     node_names, node_path, operation_lock, read_yaml, selected_config,
     settings, write_yaml,
 )
 from control import ControlError, PROXY_SOCKET, UPDATE_SOCKET, request
+from network import restore_dns
 from node_editor import NodeDraft
 from updater import current_core
 
@@ -33,32 +33,52 @@ def unit(verb):
     control(verb)
 
 
-def check_ready(mode):
-    deadline = monotonic() + 22
-    while monotonic() < deadline:
-        if RECOVERY.exists():
-            raise ConfigError("Network recovery is active")
-        state = unit_state()
-        if state in ("failed", "inactive", "unknown"):
-            break
-        if state == "active":
-            try:
-                if mode == "tun":
-                    result = subprocess.run(
-                        ["/usr/sbin/ip", "link", "show", "dev", TUN],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
-                    )
-                    if result.returncode == 0 and unit_state() == "active":
-                        return
-                else:
-                    with socket.create_connection(("127.0.0.1", 1080), timeout=0.5) as connection:
-                        connection.sendall(b"\x05\x01\x00")
-                        if connection.recv(2) == b"\x05\x00" and unit_state() == "active":
-                            return
-            except OSError:
-                pass
-        sleep(0.5)
-    raise ConfigError("Proxy did not become ready; see journalctl -u card-hy2")
+class ConnectionCancelled(ConfigError):
+    pass
+
+
+def cancel_connection():
+    control("cancel", timeout=90)
+
+
+def check_ready():
+    warned = False
+    try:
+        while True:
+            if RECOVERY.exists():
+                raise ConfigError("Network recovery is active")
+            status = control("status", timeout=90)
+            if status["substate"] == "cancelled":
+                raise ConnectionCancelled("Connection cancelled")
+            if status["state"] == "active":
+                return
+            if status["state"] != "activating":
+                raise ConfigError(f"Proxy failed: {status['result']}")
+            if status["substate"] == "slow" and not warned:
+                print("Connection is slow; still connecting", file=sys.stderr, flush=True)
+                warned = True
+            sleep(0.5)
+    except KeyboardInterrupt:
+        cancel_connection()
+        raise ConnectionCancelled("Connection cancelled") from None
+
+
+def failed_start(mode):
+    if mode == "tun":
+        control("failed-start", timeout=90)
+    else:
+        unit("stop")
+
+
+def restart_previous(mode):
+    try:
+        unit("restart")
+        check_ready()
+    except ConnectionCancelled:
+        raise
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        failed_start(mode)
+        raise
 
 
 def apply(start=False):
@@ -81,21 +101,24 @@ def apply_profile(applied, start=False):
         RECOVERY.unlink()
     try:
         unit("restart" if was_active else "start")
-        check_ready(applied["mode"])
-    except (ConfigError, OSError, subprocess.SubprocessError):
+        check_ready()
+    except (ConfigError, OSError, subprocess.SubprocessError) as error:
         if RECOVERY.exists():
             raise
-        if was_recovered:
-            atomic_write(RECOVERY, b"")
-        if old is None:
-            APPLIED.unlink(missing_ok=True)
-        else:
-            atomic_write(APPLIED, old)
+        try:
+            if not isinstance(error, ConnectionCancelled):
+                failed_start(applied["mode"])
+        finally:
+            if was_recovered:
+                atomic_write(RECOVERY, b"")
+            if old is None:
+                APPLIED.unlink(missing_ok=True)
+            else:
+                atomic_write(APPLIED, old)
+        if isinstance(error, ConnectionCancelled):
+            raise
         if was_active and old is not None:
-            unit("restart")
-            check_ready(read_yaml(APPLIED)["mode"])
-        else:
-            unit("stop")
+            restart_previous(read_yaml(APPLIED)["mode"])
         raise
 
 
@@ -109,31 +132,28 @@ def update():
             applied = read_yaml(APPLIED)
             try:
                 unit("restart")
-                check_ready(applied["mode"])
+                check_ready()
+            except ConnectionCancelled:
+                raise
             except (ConfigError, OSError, subprocess.SubprocessError):
-                control("rollback", UPDATE_SOCKET)
+                try:
+                    failed_start(applied["mode"])
+                finally:
+                    control("rollback", UPDATE_SOCKET)
                 if RECOVERY.exists():
                     raise
-                unit("restart")
-                check_ready(applied["mode"])
+                restart_previous(applied["mode"])
                 raise ConfigError("Core update failed readiness check; restored previous core")
 
 
 def recover():
     atomic_write(RECOVERY, b"")
-    unit("stop")
     with operation_lock():
         atomic_write(RECOVERY, b"")
-        if unit_state() in ("active", "activating", "deactivating"):
-            unit("stop")
+        control("recover", timeout=90)
         APPLIED.unlink(missing_ok=True)
         write_yaml(SETTINGS, {"node": None, "mode": "socks", "bypass": [], "share_lan": False})
-    result = subprocess.run(
-        ["/usr/sbin/ip", "link", "show", "dev", TUN],
-        capture_output=True, timeout=3,
-    )
-    if result.returncode == 0:
-        raise ConfigError("Proxy stopped, but its TUN interface still exists")
+        restore_dns()
     print("Proxy stopped. Host networking restored.", flush=True)
 
 
@@ -241,7 +261,7 @@ def status_snapshot(timeout=12):
 
 def status():
     current = status_snapshot()
-    print("Card HY2 0.0.3")
+    print("Card HY2 0.0.4")
     print("Service {state}/{substate}  PID {pid}".format_map(current))
     running = current["running_version"]
     print(f"Core {current['installed'] or 'missing'}" + (f" (running {running})" if running else ""))
@@ -315,6 +335,9 @@ def menu():
                     with operation_lock():
                         change_setting("mode", next_mode)
                 continue
+            if action == "6" and unit_state() == "activating":
+                cancel_connection()
+                continue
             with operation_lock():
                 if action == "6":
                     if unit_state() in ("active", "activating"):
@@ -351,6 +374,8 @@ def main():
         return print("\n".join(node_names()))
     if args.command == "update":
         return update()
+    if args.command == "stop" and unit_state() == "activating":
+        return cancel_connection()
     if args.command == "recover":
         return recover()
     if args.command == "edit":

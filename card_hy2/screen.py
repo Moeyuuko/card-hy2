@@ -184,7 +184,7 @@ class Painter:
         heading = ("Edit node" if ui.form.name else "Add node") if ui.form else PAGES.get(ui.page, "Card HY2")
         self.text(draw, (12, 5), ui.tr(heading), font=self.title)
         if ui.page != "share" or not ui.qr:
-            self.text(draw, (307, 12), "0.0.3", color=MUTED, anchor="rm")
+            self.text(draw, (307, 12), "0.0.4", color=MUTED, anchor="rm")
         draw.line((0, 30, 319, 30), fill=LINE)
         if ui.form:
             self.node_form(draw, ui)
@@ -235,15 +235,20 @@ class Painter:
             self.text(draw, (12, 94), tail, color=MUTED)
         elif ui.status_error:
             self.text(draw, (12, 41), tr(ui.status_error), color=ERROR)
-        if ui.jobs:
+        if current.get("substate") == "slow":
+            self.text(draw, (12, 115), tr("Connection is slow; still connecting"), color=GOLD)
+        elif ui.jobs:
             job = tr("Restoring network") if "Restore network" in ui.jobs else tr(next(iter(ui.jobs)))
             self.text(draw, (12, 115), job, color=GOLD)
         elif ui.message:
             message, failed = ui.message
             self.text(draw, (12, 115), message, color=ERROR if failed else GREEN)
+        elif current.get("substate") == "cancelled":
+            self.text(draw, (12, 115), tr("Connection cancelled"), color=MUTED)
         elif current and current["result"] not in ("success", "--"):
             self.text(draw, (12, 115), tr("Service result: {value}", value=current["result"]), color=ERROR)
-        actions = ("Nodes", "Mode", "Stop" if current.get("state") == "active" else "Start", "Core", "More")
+        proxy_action = {"active": "Stop", "activating": "Cancel"}.get(current.get("state"), "Start")
+        actions = ("Nodes", "Mode", proxy_action, "Core", "More")
         self.footer(draw, tuple(map(tr, actions)))
 
     def footer(self, draw, actions, *, escape=None):
@@ -264,8 +269,10 @@ class Painter:
         is_nodes = ui.page == "nodes"
         visible = 4 if ui.page == "language" else 3
         start = max(0, ui.cursor - visible + 1)
-        for index, (_, label, selected) in enumerate(items[start:start + visible], start):
-            y = 35 + (index - start) * 24
+        more = ui.page == "more"
+        row_height = 29 if more else 24
+        for index, (_, label, selected) in enumerate(items[start:start + visible + int(more)], start):
+            y = 35 + (index - start) * row_height
             if index == ui.cursor:
                 draw.rounded_rectangle((8, y, 311, y + 21), radius=4, fill=PANEL, outline=GOLD)
             self.text(draw, (15, y + 3), label, width=222 if selected else 284)
@@ -408,7 +415,7 @@ class Screen:
             self.dirty = True
 
     def start(self, label, work):
-        if label in self.jobs or (self.jobs and label != "Restore network"):
+        if label in self.jobs or (self.jobs and label not in ("Restore network", "Cancel")):
             return
         self.message = None
         self.jobs[label] = self.worker.submit(work)
@@ -422,6 +429,9 @@ class Screen:
             del self.jobs[label]
             try:
                 result = task.result()
+            except controller.ConnectionCancelled:
+                if not self.message or not self.message[1]:
+                    self.message = (self.tr("Connection cancelled"), False)
             except Exception as exc:
                 detail = str(exc)
                 message = self.tr(detail) if detail else self.tr("{action} failed", action=self.tr(label))
@@ -624,6 +634,8 @@ class Screen:
             return True
         if button == 8:
             self.open("more", MORE.index("Restore network") if self.jobs else 0)
+        elif button == 6 and self.status.get("state") == "activating":
+            self.start("Cancel", controller.cancel_connection)
         elif self.jobs:
             return True
         elif button == 4:
