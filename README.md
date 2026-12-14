@@ -1,55 +1,54 @@
 # Card HY2
 
-Card HY2 是面向 CardputerZero（ARM64）的第三方 Hysteria 2 客户端，由独立开发者制作，非 Hysteria 官方出品。它可以在设备屏幕上管理节点和启停代理，也支持通过 ZeroDesk 或 SSH 操作。Hysteria 核心由 systemd 和独立的非 root 账号管理，关闭界面后，已启动的代理会继续运行。
+Card HY2 是为 CardputerZero（ARM64）开发的第三方 [Hysteria 2](https://github.com/HyNetworks/hysteria) 客户端。你可以在设备上管理节点、启动代理和查看连接状态，也可以通过 ZeroDesk 或 SSH 管理服务。
 
-源代码托管在 [Moeyuuko/card-hy2](https://github.com/Moeyuuko/card-hy2)。
+应用提供简体中文和英文界面。代理由 systemd 以独立的非 root 账号运行，退出界面后仍可保持连接。
 
 ## 实机截图
 
 | 首页 | 节点管理 | 更多设置 |
 | --- | --- | --- |
-| ![Card HY2 首页，显示代理状态和核心版本](screenshots/home.png) | ![节点管理页，节点名称已打码](screenshots/nodes.png) | ![更多菜单，包含语言、局域网共享和开机启动](screenshots/more.png) |
+| ![首页显示代理状态和核心版本](screenshots/home.png) | ![节点列表，节点名称已打码](screenshots/nodes.png) | ![更多设置中的语言、局域网共享和开机启动选项](screenshots/more.png) |
 
-## 功能
+## 主要功能
 
-- 手动添加、编辑和切换节点。配有摄像头的设备可扫描 `hysteria2://` 或 `hy2://` 节点二维码，也可生成二维码分享。
-- 支持 SOCKS5 和本机 TUN。SOCKS5 默认监听 `127.0.0.1:1080`，可按需开启局域网共享。
-- 安装包自带 Hysteria 2 核心。可在设备上检查更新，更新后若代理启动验证失败，会尝试回退到上一版核心。
-- 可选择开机启动，也可用「恢复网络」停止代理并清除已应用的代理设置。节点和核心会保留。
+- **代理模式**：支持 SOCKS5 和本机 TUN，可按需向局域网共享 SOCKS5 代理。
+- **节点管理**：支持中文显示名、分组、复制和连接测试，可通过二维码导入或分享节点。
+- **订阅更新**：支持通过 HTTPS 导入和手动刷新逐行链接或 Base64 编码的 Hysteria 2 订阅。
+- **连接诊断**：查看实时上下行速度、本次连接累计流量和最近一次核心错误。
+- **运行与恢复**：支持开机启动、断线重连和手动恢复网络。配置写入中断后，应用会尝试回滚未完成的更改。
+- **核心更新**：安装包内置 Hysteria 2 核心，可在设备上检查更新。新版核心启动验证失败时会尝试回退。
 
 ## 安装
 
-将 ARM64 的 `.deb` 复制到 CardputerZero，在包所在目录运行以下命令。已有旧版可用同一条命令升级。
+将 ARM64 安装包复制到 CardputerZero，在安装包所在目录执行以下命令。已有旧版本时，可使用同一命令升级。
 
 ```sh
 sudo apt install ./card-hy2_0.0.5_arm64.deb
 ```
 
-从源码构建时，在开发机的仓库根目录运行 `python3 packaging/build_deb.py`。安装包会生成在 `dist/`。
-
 ## 快速开始
 
-列表中直接按 **F / X** 或 **↑ / ↓** 移动，按 **OK** 确认，短按 **ESC** 返回。输入文字时字母和数字用于填写内容。
+1. 从设备主屏幕或 ZeroDesk 启动 **Card HY2**。
+2. 在「节点」中手动添加节点，或在「更多」中导入订阅。配有摄像头的设备也可扫码导入。
+3. 选择节点，在首页选择代理模式并启动。首次使用建议先用 SOCKS5 验证连接。
 
-1. 在设备 HOME 打开 **Card HY2**，或在 ZeroDesk 的 **Screen → Run an app** 中启动。
-2. 按 **4 节点**，再按 **5 添加**。可手动填写服务器地址和认证信息，有摄像头的设备也可以扫码。保存后重新进入节点列表，移到目标节点并按 **OK / 4**。
-3. 回到首页，按 **5 模式**选择 SOCKS，再按 **6 启动**。首页会显示代理状态和正在使用的节点。
-4. 按 **8 更多**可切换语言、配置局域网共享与开机启动，或恢复网络。长按 **ESC** 退出 App。
+使用 SOCKS5 时，在需要代理的应用中将代理地址设为 `127.0.0.1:1080`。要代理本机的 TCP 和 UDP 流量，可切换到 TUN 模式。
 
-在 ZeroDesk 的 Shell 或 SSH 中，也可用 `card-hy2 status` 查看状态，或用 `card-hy2 recover` 恢复网络。更多键位、配置路径和故障排查见[使用手册](docs/card-hy2-beta.md)。
+> 局域网共享默认关闭。开启后，SOCKS5 将监听 `0.0.0.0:1080`，无需认证。请仅在可信网络中启用。
 
-## 节点列表快捷键
+操作说明、配置文件路径和故障排查请参阅[使用手册](docs/card-hy2-beta.md)。
 
-在节点列表按 **F / X** 或 **2 / 3** 上下移动，长按连续移动。按 **OK / 4** 选择、**5** 添加、**6** 编辑、**7** 删除、**8** 分享。按 **TAB** 可测试连接、复制节点或按分组筛选。节点显示名与文件名分开保存，支持中文显示。
+## 从源码构建
 
-在 **更多** 中查看连接详情、设置断线重连、导入或刷新 HTTPS 订阅。每次开机先修复未完成的配置写入，只有开启开机启动、已选择节点且未手动恢复网络时才自动连接。
+在仓库根目录运行以下命令。
 
-## 商店资料
+```sh
+python3 packaging/build_deb.py
+```
 
-[app-builder.json](app-builder.json) 提供简体中文、英语和日语的商店标题、短简介和长介绍。应用界面支持简体中文和英语。
+构建脚本按[核心版本清单](packaging/hysteria-core.json)下载并校验 Linux ARM64 核心，生成的 Debian 安装包位于 `dist/`。已有通过校验的核心缓存时，可离线构建。
 
 ## 许可证
 
-Card HY2 自身的代码以 [MIT](LICENSE) 许可发布。
-
-代理核心由 Hysteria 项目维护，安装包附带其许可证。[Hysteria 2](https://github.com/HyNetworks/hysteria) · [核心许可证](packaging/hysteria-LICENSE.md)
+Card HY2 采用 [MIT 许可证](LICENSE)。随安装包分发的 Hysteria 2 核心遵循其[上游许可证](packaging/hysteria-LICENSE.md)。
