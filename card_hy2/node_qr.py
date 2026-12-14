@@ -87,6 +87,9 @@ def parse_uri(raw):
     except (ValueError, UnicodeError, ConfigError) as exc:
         raise ConfigError(error) from exc
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", label).strip("-_")[:32]
+    label = "".join(ch for ch in label if ch.isprintable()).strip()[:48]
+    if label and label != slug:
+        profile["card_hy2"] = {"label": label}
     return slug or "imported-node", profile
 
 

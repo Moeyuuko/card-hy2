@@ -1,6 +1,8 @@
 """Shared configuration and atomic file handling."""
 
 from contextlib import contextmanager
+from contextvars import ContextVar
+import base64
 import fcntl
 import ipaddress
 import json
@@ -54,27 +56,124 @@ def read_yaml(path):
 def atomic_write(path, value, mode=0o640):
     tmp = None
     try:
-        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        with NamedTemporaryFile(dir=path.parent, prefix=".hy2-write-", delete=False) as file:
             tmp = Path(file.name)
             os.fchmod(file.fileno(), mode)
             file.write(value)
             file.flush()
             os.fsync(file.fileno())
         tmp.replace(path)
+        sync_dir(path.parent)
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
 
 
+def sync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def discard(path):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    sync_dir(path.parent)
+
+
+# Only the lock holder may create/replay an undo record. Never trust absolute
+# paths from a journal, especially when repairing as a different operator.
+_undo = ContextVar("undo", default=None)
+
+
+def journal_key(path):
+    if path == SETTINGS:
+        return "settings"
+    if path == APPLIED:
+        return "applied"
+    if path == RECOVERY:
+        return "recovery"
+    if path.parent == NODES and path.suffix == ".yaml":
+        return "node:" + path.stem
+    raise ConfigError("Invalid transaction target")
+
+
+def remember(*paths):
+    undo = _undo.get()
+    if undo is None:
+        return
+    initial = len(undo)
+    for path in paths:
+        key = journal_key(path)
+        if key not in undo:
+            if path.is_symlink():
+                raise ConfigError("Invalid transaction link")
+            undo[key] = base64.b64encode(path.read_bytes()).decode() if path.exists() else None
+    if len(undo) != initial:
+        atomic_write(ETC / "pending.json", json.dumps(undo).encode())
+
+
+def restore_pending():
+    journal = ETC / "pending.json"
+    if not journal.exists():
+        return
+    fixed = {"settings": SETTINGS, "applied": APPLIED, "recovery": RECOVERY}
+    try:
+        values = json.loads(journal.read_bytes())
+        if not isinstance(values, dict):
+            raise ValueError
+        targets = []
+        for key, value in values.items():
+            path = node_path(key[5:]) if key.startswith("node:") else fixed[key]
+            targets.append((path, None if value is None else base64.b64decode(value, validate=True)))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ConfigError("Cannot recover pending configuration") from exc
+    for path, data in reversed(targets):
+        if data is None:
+            discard(path)
+        else:
+            atomic_write(path, data)
+    discard(journal)
+
+
 def write_yaml(path, value, mode=0o640):
-    atomic_write(path, yaml.safe_dump(value, sort_keys=False).encode(), mode)
+    remember(path)
+    atomic_write(path, yaml.safe_dump(value, sort_keys=False, allow_unicode=True).encode(), mode)
 
 
 @contextmanager
 def operation_lock(name="operation.lock"):
     with (ETC / name).open("rb") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
-        yield
+        if name != "operation.lock":
+            yield
+            return
+        restore_pending()
+        token = _undo.set({})
+        try:
+            yield
+        except BaseException:
+            restore_pending()
+            raise
+        else:
+            discard(ETC / "pending.json")
+        finally:
+            _undo.reset(token)
+
+
+def repair_if_needed():
+    if (ETC / "pending.json").exists():
+        with (ETC / "operation.lock").open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # An active connection attempt must remain cancellable.
+                return
+            restore_pending()
 
 
 def node_path(name):
@@ -115,6 +214,8 @@ def settings():
     value = read_yaml(SETTINGS)
     if value.get("mode") not in MODES:
         raise ConfigError("Use mode socks or tun in settings.yaml")
+    if not isinstance(value.get("reconnect", True), bool):
+        raise ConfigError("reconnect must be true or false")
     if not isinstance(value.get("share_lan", False), bool):
         raise ConfigError("share_lan must be true or false")
     bypass = value.get("bypass", [])
@@ -157,6 +258,7 @@ def link_routes():
 
 def effective_config(applied):
     profile = dict(applied["profile"])
+    profile.pop("card_hy2", None)
     for field in INBOUNDS:
         profile.pop(field, None)
     # Connect eagerly so failed credentials are detected before proxy inbounds are created.

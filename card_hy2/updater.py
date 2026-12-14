@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
-from config import CORE, RUNTIME, ConfigError
+from config import CORE, RUNTIME, ConfigError, discard, sync_dir
 from core_asset import ASSET, MAX_ASSET, REPO, VERSION, asset_url, matches_asset, version_key
 
 TAG = re.compile(r"app/v(2\.[0-9]+\.[0-9]+)")
@@ -108,6 +108,7 @@ def point(name, core):
         link = Path(directory) / "link"
         link.symlink_to(target)
         link.replace(CORE / name)
+        sync_dir(CORE)
 
 
 def install():
@@ -142,7 +143,11 @@ def install():
                          result.stdout + result.stderr):
             raise ConfigError("Downloaded core did not report the expected version")
         destination.parent.mkdir(exist_ok=True)
+        with binary.open("rb") as file:
+            os.fsync(file.fileno())
         binary.replace(destination)
+        sync_dir(destination.parent)
+        sync_dir(CORE)
     if current:
         point("previous", current)
     point("current", InstalledCore(version, destination))
@@ -154,7 +159,7 @@ def rollback():
     if not previous:
         raise ConfigError("No previous core is available")
     if previous.bundled:
-        (CORE / "current").unlink(missing_ok=True)
+        discard(CORE / "current")
     else:
         point("current", previous)
     print(f"Restored Hysteria {previous.version}")

@@ -45,9 +45,9 @@ def create_file(parent, name, gid, content):
 
 def acl(fd, grant, directory=False):
     if grant:
-        option = ["-m", "g:sudo:rwx,d:g:sudo:rwx" if directory else "g:sudo:r--"]
+        option = ["-m", "g:sudo:rwx,d:g:sudo:rwx" if directory else "g:sudo:r--,g:card-hy2:r--"]
     else:
-        option = ["-x", "g:sudo,d:g:sudo" if directory else "g:sudo"]
+        option = ["-x", "g:sudo,d:g:sudo" if directory else "g:sudo,g:card-hy2"]
     subprocess.run(
         ["/usr/bin/setfacl", *option, "--", f"/proc/self/fd/{fd}"],
         check=True, pass_fds=(fd,),
@@ -105,7 +105,7 @@ def configure(grant, migrate_autostart=False):
             if fd is not None:
                 acl(fd, grant, directory=True)
         if etc is not None:
-            for name in ("settings.yaml", "operation.lock", "update.lock"):
+            for name in ("settings.yaml", "operation.lock", "update.lock", "pending.json"):
                 file_acl(etc, name, grant)
         if config is not None:
             for name in ("applied.yaml", "recovery", "autostart"):

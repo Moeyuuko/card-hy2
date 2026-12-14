@@ -31,7 +31,9 @@ class NodeDraft:
         if not isinstance(mode, str):
             raise ConfigError("Choose off, salamander or gecko")
         options = mapping(obfs.get(mode), "obfs options")
+        meta = mapping(self.profile.get("card_hy2"), "metadata")
         self.fields = {
+            "label": meta.get("label", ""), "group": meta.get("group", ""),
             "name": name or "", "server": self.profile.get("server", ""),
             "auth": self.profile.get("auth", ""), "sni": tls.get("sni", ""),
             "tls_insecure": tls.get("insecure", False) is True,
@@ -48,6 +50,9 @@ class NodeDraft:
         value = self.fields[field]
         if field == "name":
             node_path(value)
+        elif field in ("label", "group"):
+            if not isinstance(value, str) or len(value) > 48 or (value and not value.isprintable()):
+                raise ConfigError("Use up to 48 printable characters")
         elif field == "server":
             server_host(value)
         elif field == "auth" and (not isinstance(value, str) or not value):
@@ -83,6 +88,16 @@ class NodeDraft:
             options = mapping(obfs.get(mode), "obfs options")
             obfs.update({"type": mode, mode: {**options, "password": fields["password"]}})
             profile["obfs"] = obfs
+        meta = mapping(profile.get("card_hy2"), "metadata")
+        for key in ("label", "group"):
+            if fields[key].strip():
+                meta[key] = fields[key].strip()
+            else:
+                meta.pop(key, None)
+        if meta:
+            profile["card_hy2"] = meta
+        else:
+            profile.pop("card_hy2", None)
         profile.update(server=fields["server"], auth=fields["auth"])
         with operation_lock():
             if (path.read_bytes() if path.exists() else None) != self.original:
@@ -91,3 +106,4 @@ class NodeDraft:
             write_yaml(path, profile)
             if not options.get("node"):
                 write_yaml(SETTINGS, {**options, "node": name})
+        return name

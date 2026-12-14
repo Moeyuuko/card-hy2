@@ -5,9 +5,14 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+from threading import Thread
 from time import monotonic
 
-from config import APPLIED, ETC, RECOVERY, RUNTIME, TUN, ConfigError, atomic_write, effective_config, read_yaml, write_yaml
+from config import (
+    APPLIED, ETC, RECOVERY, RUNTIME, TUN, ConfigError, atomic_write, discard,
+    effective_config, read_yaml, settings, write_yaml,
+)
+from diagnostics import Meter, reason
 from control import ControlError, serve
 from network import disconnect, remember_rules, restore_dns
 from updater import current_core, install, rollback
@@ -41,6 +46,33 @@ class Proxy:
         self.tun = False
         self.slow_after = None
         self.recovered_failure = False
+        self.retry_at = None
+        self.delay = 3
+        self.retrying = False
+        self.last_error = ""
+        self.detail = ""
+        self.reader = None
+        self.marker = RUNTIME / "resume"
+
+    def tick(self):
+        self.reap()
+        if self.retry_at is not None and monotonic() >= self.retry_at:
+            self.retry_at = None
+            if RECOVERY.exists() or not APPLIED.exists() or not settings().get("reconnect", True):
+                self.stop()
+                return
+            try:
+                self.start(retry=True)
+            except SERVICE_ERRORS:
+                self.stop()
+                self.result = "Reconnect failed"
+
+    def read_errors(self, stream):
+        with stream:
+            for line in stream:
+                detail = reason(line.decode(errors="replace"))
+                if detail:
+                    self.detail = detail
 
     def reap(self):
         if self.process is None:
@@ -49,12 +81,21 @@ class Proxy:
         if code is None:
             if self.slow_after is not None and self.inbound_ready():
                 self.slow_after = None
+                self.retrying = False
+                self.delay = 3
+                atomic_write(self.marker, b"", 0o600)
             return
-        reason = f"exit {code}"
+        retry = self.slow_after is None or self.retrying
+        if self.reader:
+            self.reader.join(timeout=.5)
+        reason = self.detail or f"exit {code}"
+        self.last_error = reason
         if self.tun:
             try:
                 self.failed_start()
             except SERVICE_ERRORS as error:
+                retry = False
+                self.clear()
                 reason += f"; network recovery failed: {error}"
             else:
                 reason += "; host networking restored"
@@ -62,6 +103,14 @@ class Proxy:
         else:
             self.clear()
         self.result = reason
+        if self.detail in ("Authentication failed", "TLS verification failed", "Port in use", "TUN unavailable"):
+            retry = False
+        if retry and not RECOVERY.exists() and settings().get("reconnect", True):
+            self.retry_at = monotonic() + self.delay
+            self.delay = min(60, self.delay * 2)
+            atomic_write(self.marker, b"", 0o600)
+        else:
+            discard(self.marker)
 
     def inbound_ready(self):
         if self.tun:
@@ -80,7 +129,16 @@ class Proxy:
             (RUNTIME / name).unlink(missing_ok=True)
 
     def status(self):
+        fields = self.snapshot()
+        fields["last_error"] = self.last_error
+        if fields["state"] == "active":
+            fields.update(self.meter.sample())
+        return fields
+
+    def snapshot(self):
         self.reap()
+        if self.retry_at is not None:
+            return {"state": "activating", "substate": "retrying", "pid": 0, "result": self.result}
         if self.process is not None:
             if self.slow_after is not None:
                 substate = "slow" if monotonic() >= self.slow_after else "connecting"
@@ -91,8 +149,12 @@ class Proxy:
         state = "inactive" if self.result == "success" else "failed"
         return {"state": state, "substate": "dead", "pid": 0, "result": self.result}
 
-    def start(self):
+    def start(self, retry=False):
         self.reap()
+        self.retry_at = None
+        self.retrying = retry
+        if not retry:
+            self.delay = 3
         if self.process is not None:
             return
         if RECOVERY.exists():
@@ -102,11 +164,19 @@ class Proxy:
         self.clear()
         self.tun = read_yaml(APPLIED)["mode"] == "tun"
         self.recovered_failure = False
-        self.process = subprocess.Popen([sys.executable, __file__, "run"])
+        self.detail = ""
+        self.meter = Meter(self.tun)
+        if not self.tun:
+            self.meter.sample()
+        self.process = subprocess.Popen([sys.executable, __file__, "run"], stderr=subprocess.PIPE)
+        self.reader = Thread(target=self.read_errors, args=(self.process.stderr,), daemon=True)
+        self.reader.start()
         self.slow_after = monotonic() + 22
         self.result = "success"
 
     def stop(self):
+        discard(self.marker)
+        self.retry_at = None
         if self.process is not None:
             self.process.terminate()
             try:
@@ -114,6 +184,8 @@ class Proxy:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        if self.reader:
+            self.reader.join(timeout=.5)
         self.clear()
         self.result = "success"
 
@@ -131,6 +203,10 @@ class Proxy:
         disconnect()
 
     def cancel(self):
+        if self.retry_at is not None:
+            self.stop()
+            self.result = "Connection cancelled"
+            return
         if self.process is None:
             return
         if self.tun:
@@ -154,9 +230,17 @@ class Proxy:
         self.result = "Startup failed; host networking restored"
 
     def serve(self):
-        serve({"status": self.status, "start": self.start, "stop": self.stop, "restart": self.restart,
+        if self.marker.exists() and not RECOVERY.exists() and APPLIED.exists():
+            if (RUNTIME / "mode").exists() and (RUNTIME / "mode").read_text() == "tun":
+                remember_rules()
+                disconnect()
+            if settings().get("reconnect", True) and not (ETC / "pending.json").exists():
+                self.start(retry=True)
+            else:
+                discard(self.marker)
+        serve({"status": self.status, "boot": lambda: self.start(retry=True), "start": self.start, "stop": self.stop, "restart": self.restart,
                "cancel": self.cancel, "recover": self.recover, "failed-start": self.failed_start},
-              SERVICE_ERRORS, tick=self.reap)
+              SERVICE_ERRORS, tick=self.tick)
 
 
 def run_update(action):

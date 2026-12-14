@@ -7,10 +7,11 @@ import sys
 from time import sleep
 
 from config import (
-    APPLIED, AUTOSTART, MODES, RECOVERY, RUNTIME, ConfigError, SETTINGS, atomic_write,
-    node_names, node_path, operation_lock, read_yaml, selected_config,
+    APPLIED, AUTOSTART, MODES, NODES, RECOVERY, RUNTIME, ConfigError, SETTINGS, atomic_write,
+    discard, remember, repair_if_needed, node_names, node_path, operation_lock, read_yaml, selected_config,
     settings, write_yaml,
 )
+import library
 from control import ControlError, PROXY_SOCKET, UPDATE_SOCKET, request
 from network import restore_dns
 from node_editor import NodeDraft
@@ -98,7 +99,8 @@ def apply_profile(applied, start=False):
     if not should_run:
         return
     if was_recovered:
-        RECOVERY.unlink()
+        remember(RECOVERY)
+        discard(RECOVERY)
     try:
         unit("restart" if was_active else "start")
         check_ready()
@@ -112,7 +114,7 @@ def apply_profile(applied, start=False):
             if was_recovered:
                 atomic_write(RECOVERY, b"")
             if old is None:
-                APPLIED.unlink(missing_ok=True)
+                discard(APPLIED)
             else:
                 atomic_write(APPLIED, old)
         if isinstance(error, ConnectionCancelled):
@@ -146,15 +148,47 @@ def update():
                 raise ConfigError("Core update failed readiness check; restored previous core")
 
 
+def clear_applied():
+    remember(APPLIED)
+    discard(APPLIED)
+    previous = settings()
+    if previous.get("share_lan"):
+        write_yaml(SETTINGS, {**previous, "share_lan": False})
+
+
 def recover():
+    # Persist the stop intent before waiting for a slow start to release its lock.
     atomic_write(RECOVERY, b"")
     with operation_lock():
         atomic_write(RECOVERY, b"")
         control("recover", timeout=90)
-        APPLIED.unlink(missing_ok=True)
-        write_yaml(SETTINGS, {"node": None, "mode": "socks", "bypass": [], "share_lan": False})
-        restore_dns()
+        clear_applied()
+    restore_dns()
     print("Proxy stopped. Host networking restored.", flush=True)
+
+
+def boot():
+    # Run even when autostart is off so interrupted edits are repaired first.
+    with operation_lock():
+        for directory in (SETTINGS.parent, NODES, APPLIED.parent):
+            for tmp in directory.glob(".hy2-write-*"):
+                if tmp.is_file() and not tmp.is_symlink():
+                    discard(tmp)
+        if RECOVERY.exists():
+            clear_applied()
+            return
+        if not AUTOSTART.exists() or not settings().get("node"):
+            return
+        write_yaml(APPLIED, selected_config())
+        unit("boot")
+
+
+def reapply_node(name):
+    with operation_lock():
+        if unit_state() != "active" or read_yaml(APPLIED)["node"] != name:
+            raise ConfigError("Running node changed")
+        applied = read_yaml(APPLIED)
+        apply_profile({**applied, "profile": read_yaml(node_path(name))})
 
 
 def change_setting(key, value):
@@ -185,7 +219,7 @@ def toggle_lan_sharing():
 def toggle_autostart():
     with operation_lock():
         if AUTOSTART.exists():
-            AUTOSTART.unlink()
+            discard(AUTOSTART)
             return False
         atomic_write(AUTOSTART, b"")
         return True
@@ -229,11 +263,19 @@ def choose(name):
 
 
 def remove(name):
-    if name == settings().get("node"):
-        raise ConfigError("Select another node before removing this one")
+    path = node_path(name)
+    options = settings()
     if APPLIED.exists() and name == read_yaml(APPLIED).get("node"):
-        raise ConfigError("Apply a different node before removing this one")
-    node_path(name).unlink()
+        if unit_state() not in ("inactive", "failed"):
+            raise ConfigError("Stop the proxy before deleting this node")
+        remember(APPLIED)
+        discard(APPLIED)
+    if options.get("node") == name:
+        write_yaml(SETTINGS, {**options, "node": None})
+    remember(path)
+    if not path.is_file():
+        raise ConfigError("No such node")
+    discard(path)
 
 
 def status_snapshot(timeout=12):
@@ -255,13 +297,16 @@ def status_snapshot(timeout=12):
         "running_version": running, "selected": options.get("node"), "mode": options["mode"],
         "applied": applied.get("node"), "applied_mode": applied.get("mode"),
         "share_lan": options.get("share_lan", False),
-        "recovery": RECOVERY.exists(),
+        "recovery": RECOVERY.exists(), "reconnect": options.get("reconnect", True),
+        "applied_share": applied.get("share_lan", False),
+        "selected_label": library.info(options["node"])[0] if options.get("node") else "",
+        "applied_label": library.info(applied["node"])[0] if applied.get("node") else "",
     }
 
 
 def status():
     current = status_snapshot()
-    print("Card HY2 0.0.4")
+    print("Card HY2 0.0.5")
     print("Service {state}/{substate}  PID {pid}".format_map(current))
     running = current["running_version"]
     print(f"Core {current['installed'] or 'missing'}" + (f" (running {running})" if running else ""))
@@ -357,6 +402,9 @@ def menu():
 
 
 def main():
+    if sys.argv[1:] == ["boot"]:
+        return boot()
+    repair_if_needed()
     parser = argparse.ArgumentParser(prog="card-hy2")
     commands = parser.add_subparsers(dest="command")
     for command in ("status", "nodes", "start", "stop", "apply", "update", "recover"):
@@ -365,9 +413,27 @@ def main():
         commands.add_parser(command).add_argument("name")
     commands.add_parser("mode").add_argument("value", choices=MODES)
     commands.add_parser("share-lan")
+    commands.add_parser("subscribe")
+    commands.add_parser("refresh")
+    alias = commands.add_parser("label")
+    alias.add_argument("name")
+    alias.add_argument("display")
+    alias.add_argument("--group")
     args = parser.parse_args()
     if not args.command:
         return menu()
+    if args.command in ("subscribe", "refresh"):
+        url = getpass("HTTPS subscription URL: ") if args.command == "subscribe" else None
+        return print(f"Updated {library.subscribe(url)} nodes")
+    if args.command == "label":
+        if not node_path(args.name).is_file():
+            raise ConfigError("No such node")
+        draft = NodeDraft(args.name)
+        draft.fields["label"] = args.display
+        if args.group is not None:
+            draft.fields["group"] = args.group
+        draft.save()
+        return
     if args.command == "status":
         return status()
     if args.command == "nodes":
